@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Consolidated runnable code for Chapter 8: Going Deeper."""
+"""Consolidated runnable code for Chapter 9: Gold and Experience."""
 
 import random
 import os
@@ -36,18 +36,20 @@ def attack(attacker, defender):
     hit_roll = random.randint(1, 20)
 
     if hit_roll <= 2:
-        return f"{attacker_name(attacker)} swings and completely misses."
+        return f"{attacker_name(attacker)} swings and completely misses.", None
 
     damage = random.randint(1, attacker.attack)
     defender.hp -= damage
 
     message = f"{attacker_name(attacker)} hits {defender_name(defender)} for {damage} damage."
+    killed = None
 
     if defender.hp <= 0:
         defender.alive = False
         message += f" {defender_name(defender)} falls."
+        killed = defender
 
-    return message
+    return message, killed
 
 
 def heal_effect(player, amount):
@@ -64,19 +66,33 @@ def attack_boost_effect(player, amount):
     return apply
 
 
-def save_score(depth):
+def save_score(depth, gold):
     with open(SCORE_FILE, "a") as f:
-        f.write(f"{depth}\n")
+        f.write(f"{depth},{gold}\n")
 
 
 def load_high_score():
     if not os.path.exists(SCORE_FILE):
-        return 0
+        return 0, 0
+
+    best_depth = 0
+    best_gold = 0
 
     with open(SCORE_FILE) as f:
-        scores = [int(line.strip()) for line in f if line.strip()]
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split(',')
+            if len(parts) == 2:
+                depth, gold = int(parts[0]), int(parts[1])
+            else:
+                depth, gold = int(parts[0]), 0
+            if depth > best_depth:
+                best_depth = depth
+                best_gold = gold
 
-    return max(scores) if scores else 0
+    return best_depth, best_gold
 
 
 def render_map(game_map, player, monsters, items=None):
@@ -124,6 +140,25 @@ class Room:
         )
 
 
+XP_THRESHOLDS = [0, 50, 120, 220, 350, 520, 750]
+
+
+def xp_for_next_level(level):
+    if level < len(XP_THRESHOLDS):
+        return XP_THRESHOLDS[level]
+    return XP_THRESHOLDS[-1] + (level - len(XP_THRESHOLDS) + 1) * 300
+
+
+def check_level_up(player):
+    if player.xp >= xp_for_next_level(player.level):
+        player.level += 1
+        player.max_hp += 5
+        player.hp = player.max_hp
+        player.attack += 1
+        print(
+            f"You reached level {player.level}! Max HP up to {player.max_hp}, Attack up to {player.attack}.")
+
+
 class Player:
     def __init__(self, x, y):
         self.x = x
@@ -133,10 +168,13 @@ class Player:
         self.attack = 4
         self.alive = True
         self.depth = 1
+        self.gold = 0
+        self.xp = 0
+        self.level = 1
 
 
 class Monster:
-    def __init__(self, x, y, name, symbol, hp, attack):
+    def __init__(self, x, y, name, symbol, hp, attack, xp, gold_range):
         self.x = x
         self.y = y
         self.name = name
@@ -145,6 +183,8 @@ class Monster:
         self.max_hp = hp
         self.attack = attack
         self.alive = True
+        self.xp = xp
+        self.gold_range = gold_range
 
 
 class Item:
@@ -157,11 +197,13 @@ class Item:
 
 
 MONSTER_TYPES = [
-    {'name': 'Giant Rat', 'symbol': 'r', 'hp': 6, 'attack': 2},
-    {'name': 'Goblin', 'symbol': 'g', 'hp': 10, 'attack': 3},
-    {'name': 'Skeleton', 'symbol': 's', 'hp': 14, 'attack': 4},
+    {'name': 'Giant Rat',  'symbol': 'r', 'hp': 6,
+        'attack': 2, 'xp': 5,  'gold': (1, 4)},
+    {'name': 'Goblin',     'symbol': 'g', 'hp': 10,
+        'attack': 3, 'xp': 10, 'gold': (3, 8)},
+    {'name': 'Skeleton',   'symbol': 's', 'hp': 14,
+        'attack': 4, 'xp': 15, 'gold': (5, 12)},
 ]
-
 
 ITEM_TYPES = [
     {'name': 'Health Potion', 'symbol': '!',
@@ -228,7 +270,8 @@ def spawn_monsters(rooms, player_start_room, spawn_chance, depth=1):
             scaled_hp = template['hp'] + (depth - 1) * 2
             scaled_attack = template['attack'] + (depth - 1) // 2
             monster = Monster(x, y, template['name'], template['symbol'],
-                              scaled_hp, scaled_attack)
+                              scaled_hp, scaled_attack,
+                              template['xp'], template['gold'])
             monsters.append(monster)
 
     return monsters
@@ -280,7 +323,7 @@ def monster_take_turn(monster, player):
     distance = abs(distance_x) + abs(distance_y)
 
     if distance == 1:
-        message = attack(monster, player)
+        message, _ = attack(monster, player)
         print(message)
         return
 
@@ -307,8 +350,15 @@ def try_move(player, game_map, monsters, items, dx, dy):
     target = next((m for m in monsters if m.alive and m.x ==
                   new_x and m.y == new_y), None)
     if target:
-        message = attack(player, target)
+        message, killed = attack(player, target)
         print(message)
+        if killed:
+            gold_dropped = random.randint(*killed.gold_range)
+            player.gold += gold_dropped
+            player.xp += killed.xp
+            print(f"You find {gold_dropped} gold. (Total: {player.gold})")
+            print(f"+{killed.xp} XP.")
+            check_level_up(player)
         return True
 
     if game_map[new_y][new_x].walkable:
@@ -346,16 +396,18 @@ def get_player_input():
 def player_death_check(player):
     if player.hp <= 0:
         player.alive = False
-        previous_best = load_high_score()
-        save_score(player.depth)
+        previous_best_depth, previous_best_gold = load_high_score()
+        save_score(player.depth, player.gold)
 
         print("You have died.")
-        print(f"You reached depth {player.depth}.")
+        print(
+            f"You reached depth {player.depth}, level {player.level}, carrying {player.gold} gold.")
 
-        if player.depth > previous_best:
+        if player.depth > previous_best_depth:
             print("That's a new personal best!")
         else:
-            print(f"Your best run reached depth {previous_best}.")
+            print(
+                f"Your best run reached depth {previous_best_depth} with {previous_best_gold} gold.")
 
         return True
     return False
@@ -368,7 +420,9 @@ def game_loop(player, width, height):
 
     while player.alive:
         render_map(game_map, player, monsters, items)
-        print(f"HP: {player.hp}/{player.max_hp}  Depth: {player.depth}")
+        print(
+            f"HP: {player.hp}/{player.max_hp}  Level: {player.level}  XP: {player.xp}/{xp_for_next_level(player.level)}")
+        print(f"Depth: {player.depth}  Gold: {player.gold}")
 
         move = get_player_input()
 
