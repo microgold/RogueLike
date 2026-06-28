@@ -257,6 +257,7 @@ class Monster:
         self.hp = hp
         self.max_hp = hp
         self.attack = attack
+        self.defense = 0
         self.alive = True
         self.xp = xp
         self.gold_range = gold_range
